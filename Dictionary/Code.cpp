@@ -1,165 +1,194 @@
-#include <algorithm>
-#include <array>
-#include <cctype>
-#include <fstream>
 #include <iostream>
-#include <iterator>
-#include <memory>
-#include <random>
+#include <fstream>
 #include <string>
 #include <vector>
-#ifdef _WIN32
+#include <map>
+#include <random>
+#include <algorithm>
+#include <iterator>
 #include <windows.h>
-#endif
+using namespace std;
 
-// Macedonian alphabet, in alphabetical order. Every letter is 2 bytes in UTF-8.
-static const std::string ALPHABET = "абвгдѓежзѕијклљмнњопрстќуфхцчџш";
-static const int N = 31;
-
-// Index of the letter at s[i..i+1], or -1 if it is not a Macedonian lowercase letter.
-int letter_index(const std::string& s, size_t i) {
-    for (int k = 0; k < N; ++k)
-        if (s[i] == ALPHABET[2 * k] && s[i + 1] == ALPHABET[2 * k + 1]) return k;
-    return -1;
-}
-
-// Converts a word to letter indices. Returns false if it contains anything else.
-bool to_indices(const std::string& s, std::vector<int>& out) {
-    out.clear();
-    if (s.size() % 2) return false;
-    for (size_t i = 0; i < s.size(); i += 2) {
-        int k = letter_index(s, i);
-        if (k < 0) return false;
-        out.push_back(k);
+struct TrieNode
+{
+    vector<TrieNode*> children;
+    bool end;
+    u8string c;
+    static map<u8string,int> alphabet;
+    static void setalphabet(map<u8string,int>&m)
+    {
+        alphabet=m;
     }
-    return true;
-}
+    static int size()
+    {
+        return alphabet.size();
+    }
+    // index of the 2-byte letter at s[i..i+1], or -1 if it is not in the alphabet
+    // (find() is used instead of [] so unknown letters are NOT added to the map)
+    static int index(const u8string& s,size_t i)
+    {
+        if(i+2>s.size()) return -1;
+        auto it=alphabet.find(s.substr(i,2));
+        if(it==alphabet.end()) return -1;
+        return it->second;
+    }
+    static bool valid(const u8string& w)
+    {
+        if(w.empty()||w.size()%2!=0) return false;
+        for(size_t i=0;i<w.size();i+=2)
+            if(index(w,i)<0) return false;
+        return true;
+    }
 
-// Uppercase Cyrillic -> lowercase, so typing "Ма" finds "ма...".
-std::string to_lower(const std::string& s) {
-    std::string r;
-    for (size_t i = 0; i < s.size(); ++i) {
-        unsigned char b0 = s[i];
-        if ((b0 == 0xD0 || b0 == 0xD1) && i + 1 < s.size()) {
-            unsigned cp = ((b0 & 0x1F) << 6) | (s[i + 1] & 0x3F);
-            if (cp >= 0x410 && cp <= 0x42F) cp += 0x20;       // А-Я
-            else if (cp >= 0x400 && cp <= 0x40F) cp += 0x50;  // Ѓ Ѕ Ј Љ Њ Ќ Џ ...
-            r += char(0xC0 | (cp >> 6));
-            r += char(0x80 | (cp & 0x3F));
-            ++i;
-        } else {
-            r += s[i];
+    TrieNode()
+    {
+        end=false;
+        children.assign(size(),nullptr);
+        c=u8"#";
+    }
+    ~TrieNode()
+    {
+        for(auto p:children) delete p;
+    }
+    void put(const u8string& w,size_t i)
+    {
+        if(i>=w.size())
+        {
+            end=true;
+            return;
+        }
+        int idx=index(w,i);
+        if(children[idx]==nullptr)
+        {
+            children[idx]=new TrieNode();
+            children[idx]->c=w.substr(i,2);
+        }
+        children[idx]->put(w,i+2);
+    }
+    vector<u8string> get() // all words under this node
+    {
+        vector<u8string> r;
+        if(end)
+        {
+            r.push_back(u8"");
+        }
+        for(int i=0;i<size();i++)
+        {
+            if(children[i])
+            {
+                vector<u8string> v=children[i]->get();
+                for(auto& u:v)
+                {
+                    r.push_back(children[i]->c+u);
+                }
+            }
+        }
+        return r;
+    }
+    void print(ofstream &out,const u8string &s,size_t j=0)
+    {
+        if(j>=s.size())
+        {
+            vector<u8string> v=get();
+            for(auto &u:v)
+            {
+                out.write(reinterpret_cast<const char*>(s.data()),static_cast<streamsize>(s.size()));
+                out.write(reinterpret_cast<const char*>(u.data()),static_cast<streamsize>(u.size()));
+                out<<'\n';
+            }
+        }
+        else
+        {
+            int idx=index(s,j);
+            if(idx<0||children[idx]==nullptr) return;
+            children[idx]->print(out,s,j+2);
         }
     }
-    return r;
-}
-
-struct Node {
-    std::array<std::unique_ptr<Node>, N> next;
-    bool end = false;
 };
 
-class Trie {
-    Node root_;
+map<u8string, int> TrieNode::alphabet;
 
-    static void collect(const Node& n, std::string& buf, std::vector<std::string>& out) {
-        if (n.end) out.push_back(buf);
-        for (int k = 0; k < N; ++k) {
-            if (!n.next[k]) continue;
-            size_t mark = buf.size();
-            buf += ALPHABET.substr(2 * k, 2);
-            collect(*n.next[k], buf, out);
-            buf.resize(mark);
+struct Trie
+{
+    TrieNode* root;
+    Trie(vector<u8string>& dict)
+    {
+        root=new TrieNode();
+        for(auto& w:dict)
+        {
+            root->put(w,0);
         }
     }
-
-public:
-    void insert(const std::vector<int>& word) {
-        Node* cur = &root_;
-        for (int k : word) {
-            if (!cur->next[k]) cur->next[k] = std::make_unique<Node>();
-            cur = cur->next[k].get();
-        }
-        cur->end = true;
+    ~Trie()
+    {
+        delete root;
     }
-
-    // All words starting with prefix, in Macedonian alphabetical order.
-    std::vector<std::string> with_prefix(const std::string& prefix) const {
-        std::vector<std::string> result;
-        std::vector<int> idx;
-        if (!to_indices(prefix, idx)) return result;
-        const Node* cur = &root_;
-        for (int k : idx) {
-            cur = cur->next[k].get();
-            if (!cur) return result;
-        }
-        std::string buf = prefix;
-        collect(*cur, buf, result);
-        return result;
+    void search(ofstream& out,const u8string& s)
+    {
+        root->print(out,s);
     }
 };
 
-// Reads a word file (one word per line). Also copes with a word-count header,
-// "/FLAGS" suffixes, "\r" and a BOM. Keeps only words made entirely of the
-// 31 lowercase Macedonian letters, sorted and without duplicates.
-std::vector<std::string> load_words(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
-    std::vector<std::string> words;
-    std::vector<int> tmp;
-    std::string line;
-    bool first = true;
-    while (std::getline(in, line)) {
-        if (first) {
-            first = false;
-            if (line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3);  // BOM
-            if (!line.empty() &&
-                std::all_of(line.begin(), line.end(),
-                            [](unsigned char c) { return std::isdigit(c); }))
-                continue;                                                  // header
-        }
-        size_t cut = line.find_first_of("/\t\r \n");
-        if (cut != std::string::npos) line.resize(cut);
-        if (!line.empty() && to_indices(line, tmp)) words.push_back(line);
-    }
-    std::sort(words.begin(), words.end());
-    words.erase(std::unique(words.begin(), words.end()), words.end());
-    return words;
-}
-
-int main() {
-#ifdef _WIN32
+int main()
+{
     SetConsoleCP(CP_UTF8);
     SetConsoleOutputCP(CP_UTF8);
-#endif
-    auto words = load_words("dictionary.txt");   // input, only read, never written
-    if (words.empty()) {
-        std::cerr << "Could not load any words from dictionary.txt\n";
+
+    map<u8string, int> kirilica;
+    u8string alphabet=u8"абвгдѓежзѕијклљмнњопрстќуфхцчџш";
+    for(int i=0;i<31;i++) kirilica[alphabet.substr(2*i,2)]=i;
+    TrieNode::setalphabet(kirilica);
+
+    // read ALL valid words from dictionary.txt (the line count is no longer hardcoded)
+    ifstream in("dictionary.txt",ios::binary);
+    if(!in)
+    {
+        cerr<<"Could not open dictionary.txt\n";
+        return 1;
+    }
+    vector<u8string> all;
+    string st;
+    bool first=true;
+    while(getline(in,st))
+    {
+        if(first)
+        {
+            first=false;
+            if(st.compare(0,3,"\xEF\xBB\xBF")==0) st.erase(0,3); // BOM
+        }
+        if(!st.empty()&&st.back()=='\r') st.pop_back();
+        u8string s(st.begin(),st.end());
+        if(TrieNode::valid(s)) all.push_back(s); // skips empty lines, Latin letters, digits...
+    }
+    in.close();
+    if(all.empty())
+    {
+        cerr<<"No valid words in dictionary.txt\n";
         return 1;
     }
 
-    // Random subset of 5000 words, same seed as before
-    std::mt19937 gen(78);
-    std::vector<std::string> sample;
-    std::sample(words.begin(), words.end(), std::back_inserter(sample), 5000, gen);
+    // random 5000 distinct words, same seed 78
+    mt19937 gen(78);
+    vector<u8string> dict;
+    sample(all.begin(),all.end(),back_inserter(dict),5000,gen);
 
-    {   // save the chosen words so you can see which ones were picked
-        std::ofstream sample_out("sample.txt", std::ios::binary);
-        for (const auto& w : sample) sample_out << w << '\n';
+    // the chosen words (dictionary.txt is now the input, so it is not overwritten)
+    ofstream sampleOut("sample.txt",ios::binary);
+    for(auto& s:dict)
+    {
+        sampleOut.write(reinterpret_cast<const char*>(s.data()),static_cast<streamsize>(s.size()));
+        sampleOut<<'\n';
     }
+    sampleOut.close();
 
-    Trie trie;
-    std::vector<int> idx;
-    for (const auto& w : sample)
-        if (to_indices(w, idx)) trie.insert(idx);
+    Trie T(dict);
 
-    std::ofstream out("results.txt", std::ios::binary);   // matches go here
-
-    std::string line;
-    while (std::getline(std::cin, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        auto matches = trie.with_prefix(to_lower(line));
-        for (const auto& w : matches) out << w << '\n';
+    ofstream out("results.txt",ios::binary);
+    while(getline(cin,st))
+    {
+        if(!st.empty()&&st.back()=='\r') st.pop_back();
+        u8string s(st.begin(),st.end());
+        T.search(out,s);
         out.flush();
-        std::cout << matches.size() << " matches\n";
     }
 }
